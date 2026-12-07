@@ -79,3 +79,78 @@ CREATE TABLE loans (
     CONSTRAINT chk_loan_dates
         CHECK (due_date >= loan_date)
 );
+
+-- ==========================================================
+-- 6. INDEXES (Performance optimization)
+-- ==========================================================
+
+CREATE INDEX idx_loans_active_due
+    ON loans (return_date, due_date);
+
+CREATE INDEX idx_books_title
+    ON books (title);
+
+-- ==========================================================
+-- 7. VIEW (Simplified reporting for active loans)
+-- ==========================================================
+
+CREATE OR REPLACE VIEW active_loans_view AS
+SELECT
+    l.loan_id,
+    b.title AS book_title,
+    CONCAT(a.first_name, ' ', a.last_name) AS author_name,
+    CONCAT(m.first_name, ' ', m.last_name) AS member_name,
+    m.email AS member_email,
+    l.loan_date,
+    l.due_date,
+    CASE
+        WHEN l.due_date < CURDATE() THEN 'Overdue'
+        ELSE 'On Time'
+    END AS status,
+    GREATEST(DATEDIFF(CURDATE(), l.due_date), 0) AS days_overdue
+FROM loans l
+INNER JOIN books b ON l.book_id = b.book_id
+INNER JOIN authors a ON b.author_id = a.author_id
+INNER JOIN members m ON l.member_id = m.member_id
+WHERE l.return_date IS NULL;
+
+-- ==========================================================
+-- 8. STORED PROCEDURE (Atomic book return workflow)
+-- ==========================================================
+
+DELIMITER //
+
+CREATE PROCEDURE return_book(IN p_loan_id INT)
+BEGIN
+    DECLARE v_book_id INT;
+    DECLARE v_return_date DATE;
+
+    -- Fetch book_id and current return_date for the given loan
+    SELECT book_id, return_date
+    INTO v_book_id, v_return_date
+    FROM loans
+    WHERE loan_id = p_loan_id;
+
+    -- Validate loan existence and status
+    IF v_book_id IS NULL THEN
+        SIGNAL SQLSTATE '45000'
+            SET MESSAGE_TEXT = 'Error: Loan ID does not exist.';
+    ELSEIF v_return_date IS NOT NULL THEN
+        SIGNAL SQLSTATE '45000'
+            SET MESSAGE_TEXT = 'Error: This book has already been returned.';
+    ELSE
+        START TRANSACTION;
+
+        UPDATE loans
+        SET return_date = CURDATE()
+        WHERE loan_id = p_loan_id;
+
+        UPDATE books
+        SET available_copies = available_copies + 1
+        WHERE book_id = v_book_id;
+
+        COMMIT;
+    END IF;
+END //
+
+DELIMITER ;
